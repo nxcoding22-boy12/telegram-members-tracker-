@@ -2,14 +2,13 @@ import io
 import logging
 import os
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
     ChatMemberHandler,
     CommandHandler,
     ContextTypes,
-    MessageHandler,
-    filters,
 )
 
 from db import (
@@ -27,6 +26,18 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+
+
+async def safe_edit_message(query, text: str, reply_markup=None):
+    try:
+        await query.edit_message_text(
+            text=text,
+            parse_mode="HTML",
+            reply_markup=reply_markup,
+        )
+    except BadRequest as exc:
+        if "Message is not modified" not in str(exc):
+            raise
 
 
 def home_keyboard() -> InlineKeyboardMarkup:
@@ -62,7 +73,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         f"👋 <b>Members Tracker</b>\n\n"
         f"📂 Chats: <b>{len(chats)}</b> · ⏰ Expiring (7d): <b>{total_expiring}</b>\n\n"
-        f"Tip: Bot ko apne group/channel mein <b>Admin</b> bana kar wahan <code>/register</code> bhejein."
+        f"Tip: Make the bot an <b>Admin</b> in your group or channel and send <code>/register</code> there."
     )
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=home_keyboard())
 
@@ -70,7 +81,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def register_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type == "private":
-        await update.message.reply_text("⚠️ Yeh command group ya channel mein bhejein, ya /start se My Chats dekhein.")
+        await update.message.reply_text("⚠️ Send this command inside a group or channel, or use /start to view My Chats.")
         return
     days = 30
     if context.args and context.args[0].isdigit():
@@ -109,29 +120,29 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "nav:home":
         chats = list_chats()
         total_expiring = sum(len(get_stats(c["chat_id"])["expiring_7d"]) for c in chats)
-        await query.edit_message_text(
+        await safe_edit_message(
+            query,
             f"👋 <b>Members Tracker</b>\n\n📂 Chats: <b>{len(chats)}</b> · ⏰ Expiring (7d): <b>{total_expiring}</b>",
-            parse_mode="HTML",
-            reply_markup=home_keyboard(),
+            home_keyboard(),
         )
     elif data == "action:reg_here":
         chat = query.message.chat
         if chat.type == "private":
-            await query.edit_message_text(
-                "ℹ️ Group ya channel mein bot ko admin banayein aur wahan <code>/register 30</code> bhejein.",
-                parse_mode="HTML",
-                reply_markup=home_keyboard(),
+            await safe_edit_message(
+                query,
+                "ℹ️ Make the bot an admin in your group or channel and send <code>/register 30</code> there.",
+                home_keyboard(),
             )
         else:
             register_chat(chat.id, chat.title or str(chat.id))
-            await query.edit_message_text(f"✅ Registered <b>{chat.title}</b>!", parse_mode="HTML", reply_markup=home_keyboard())
+            await safe_edit_message(query, f"✅ Registered <b>{chat.title}</b>!", home_keyboard())
     elif data == "nav:chats":
         chats = list_chats()
         if not chats:
-            await query.edit_message_text(
-                "📂 Abhi koi chat registered nahi hai. Group/channel mein bot ko admin bana kar <code>/register</code> bhejein.",
-                parse_mode="HTML",
-                reply_markup=home_keyboard(),
+            await safe_edit_message(
+                query,
+                "📂 No chats registered yet. Make the bot an admin in a group or channel and send <code>/register</code>.",
+                home_keyboard(),
             )
             return
         buttons = [
@@ -139,7 +150,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             for c in chats
         ]
         buttons.append([InlineKeyboardButton("🏠 Home", callback_data="nav:home")])
-        await query.edit_message_text("📂 <b>My Chats</b> — Dashboard kholne ke liye chat chunein:", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(buttons))
+        await safe_edit_message(query, "📂 <b>My Chats</b> — Select a chat to open its dashboard:", InlineKeyboardMarkup(buttons))
     elif data.startswith("chat:open:"):
         chat_id = int(data.split(":")[2])
         chat = get_chat(chat_id)
@@ -153,7 +164,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"⏳ Default: <b>{days} days</b>\n"
             f"⏰ Expiring within 7 days: <b>{len(stats['expiring_7d'])}</b>"
         )
-        await query.edit_message_text(text, parse_mode="HTML", reply_markup=chat_dashboard_keyboard(chat_id))
+        await safe_edit_message(query, text, chat_dashboard_keyboard(chat_id))
     elif data.startswith("chat:members:"):
         chat_id = int(data.split(":")[2])
         stats = get_stats(chat_id)
@@ -162,8 +173,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             exp = m["expires_at"][:10] if m["expires_at"] else "Lifetime"
             lines.append(f"• {m['full_name']} {m['username']} — Exp: <code>{exp}</code>")
         if not stats["all_active"]:
-            lines.append("Abhi koi tracked active member nahi hai.")
-        await query.edit_message_text("\n".join(lines), parse_mode="HTML", reply_markup=chat_dashboard_keyboard(chat_id))
+            lines.append("No tracked active members yet.")
+        await safe_edit_message(query, "\n".join(lines), chat_dashboard_keyboard(chat_id))
     elif data.startswith("chat:expiring:"):
         chat_id = int(data.split(":")[2])
         stats = get_stats(chat_id)
@@ -171,14 +182,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for m in stats["expiring_7d"][:25]:
             lines.append(f"• {m['full_name']} {m['username']} — <code>{m['expires_at'][:10]}</code>")
         if not stats["expiring_7d"]:
-            lines.append("Agle 7 din mein koi expire nahi ho raha.")
-        await query.edit_message_text("\n".join(lines), parse_mode="HTML", reply_markup=chat_dashboard_keyboard(chat_id))
+            lines.append("No members expiring in the next 7 days.")
+        await safe_edit_message(query, "\n".join(lines), chat_dashboard_keyboard(chat_id))
     elif data.startswith("chat:csv:"):
         chat_id = int(data.split(":")[2])
         csv_bytes = export_members_csv(chat_id)
         bio = io.BytesIO(csv_bytes)
         bio.name = f"members_{chat_id}.csv"
         await query.message.reply_document(document=bio, caption="📤 Members CSV export")
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logger.exception("Unhandled error while processing update", exc_info=context.error)
 
 
 def main():
@@ -193,4 +208,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-  
+            
