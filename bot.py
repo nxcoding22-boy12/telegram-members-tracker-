@@ -1,7 +1,8 @@
 import io
 import logging
 import os
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from pathlib import Path
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
 from telegram.error import BadRequest
 from telegram.ext import (
     Application,
@@ -26,18 +27,53 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+ROBOT_IMAGE_PATH = Path(os.getenv("ROBOT_IMAGE_PATH", "assets/robot.png"))
 
 
-async def safe_edit_message(query, text: str, reply_markup=None):
+async def safe_render_view(query, text: str, reply_markup=None):
     try:
-        await query.edit_message_text(
+        if query.message.photo:
+            if ROBOT_IMAGE_PATH.exists():
+                with open(ROBOT_IMAGE_PATH, "rb") as img:
+                    media = InputMediaPhoto(media=img.read(), caption=text, parse_mode="HTML")
+                    await query.edit_message_media(media=media, reply_markup=reply_markup)
+            else:
+                await query.edit_message_caption(
+                    caption=text,
+                    parse_mode="HTML",
+                    reply_markup=reply_markup,
+                )
+        else:
+            await query.edit_message_text(
+                text=text,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+    except BadRequest as exc:
+        msg = str(exc)
+        if "Message is not modified" not in msg and "Message can't be edited" not in msg:
+            raise
+
+
+async def send_or_edit_card(update: Update, text: str, reply_markup=None):
+    if update.callback_query:
+        await safe_render_view(update.callback_query, text, reply_markup)
+        return
+
+    if ROBOT_IMAGE_PATH.exists():
+        with open(ROBOT_IMAGE_PATH, "rb") as img:
+            await update.message.reply_photo(
+                photo=img,
+                caption=text,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+    else:
+        await update.message.reply_text(
             text=text,
             parse_mode="HTML",
             reply_markup=reply_markup,
         )
-    except BadRequest as exc:
-        if "Message is not modified" not in str(exc):
-            raise
 
 
 def home_keyboard() -> InlineKeyboardMarkup:
@@ -55,39 +91,69 @@ def chat_dashboard_keyboard(chat_id: int) -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton("👥 Members", callback_data=f"chat:members:{chat_id}"),
-                InlineKeyboardButton("⏰ Expiring (7d)", callback_data=f"chat:expiring:{chat_id}"),
+                InlineKeyboardButton("⏰ Expiring · 7d", callback_data=f"chat:expiring:{chat_id}"),
             ],
             [
-                InlineKeyboardButton("📤 Export CSV", callback_data=f"chat:csv:{chat_id}"),
-                InlineKeyboardButton("🏠 Home", callback_data="nav:home"),
+                InlineKeyboardButton("🔔 Pending", callback_data=f"chat:pending:{chat_id}"),
+                InlineKeyboardButton("🔗 Invite Links", callback_data=f"chat:links:{chat_id}"),
             ],
+            [
+                InlineKeyboardButton("📊 Overview", callback_data=f"chat:overview:{chat_id}"),
+                InlineKeyboardButton("🛠️ Tools", callback_data=f"chat:tools:{chat_id}"),
+            ],
+            [
+                InlineKeyboardButton("⚙️ Settings", callback_data=f"chat:settings:{chat_id}"),
+                InlineKeyboardButton("📤 Export CSV", callback_data=f"chat:csv:{chat_id}"),
+            ],
+            [InlineKeyboardButton("🏠 Home", callback_data="nav:home")],
         ]
+    )
+
+
+def format_home_text() -> str:
+    chats = list_chats()
+    total_expiring = sum(len(get_stats(c["chat_id"])["expiring_7d"]) for c in chats)
+    return (
+        f"👋 <b>Welcome to Members Tracker</b>\n\n"
+        f"📂 Chats: <b>{len(chats)}</b> · ⏰ Expiring (7d): <b>{total_expiring}</b>\n\n"
+        f"Make the bot an <b>Admin</b> in your group or channel and send <code>/register</code> there."
+    )
+
+
+def format_chat_dashboard(chat_id: int) -> str:
+    chat = get_chat(chat_id)
+    stats = get_stats(chat_id)
+    title = chat["title"] if chat else str(chat_id)
+    days = chat["default_days"] if chat else 30
+    default_label = "Lifetime (never expires)" if days <= 0 else f"{days} days"
+    return (
+        f"<i>My Chats › Dashboard</i>\n"
+        f"👥 <b>{title}</b>\n\n"
+        f"🟢 Active: <b>{stats['active']}</b> · ♾️ Lifetime: <b>{stats['lifetime']}</b>\n"
+        f"⏳ Default: <b>{default_label}</b>\n"
+        f"⏰ <b>{len(stats['expiring_7d'])} expiring within 7 days</b>"
     )
 
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private":
         register_chat(update.effective_chat.id, update.effective_chat.title or "Group/Channel")
-    chats = list_chats()
-    total_expiring = sum(len(get_stats(c["chat_id"])["expiring_7d"]) for c in chats)
-    text = (
-        f"👋 <b>Members Tracker</b>\n\n"
-        f"📂 Chats: <b>{len(chats)}</b> · ⏰ Expiring (7d): <b>{total_expiring}</b>\n\n"
-        f"Tip: Make the bot an <b>Admin</b> in your group or channel and send <code>/register</code> there."
-    )
-    await update.message.reply_text(text, parse_mode="HTML", reply_markup=home_keyboard())
+    await send_or_edit_card(update, format_home_text(), home_keyboard())
 
 
 async def register_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type == "private":
-        await update.message.reply_text("⚠️ Send this command inside a group or channel, or use /start to view My Chats.")
+        await update.message.reply_text("⚠️ Send this command inside a group or channel, or use /start to open My Chats.")
         return
     days = 30
     if context.args and context.args[0].isdigit():
         days = int(context.args[0])
     register_chat(chat.id, chat.title or str(chat.id), default_days=days)
-    await update.message.reply_text(f"✅ Registered <b>{chat.title}</b> (Default validity: <b>{days} days</b>).", parse_mode="HTML")
+    await update.message.reply_text(
+        f"✅ Registered <b>{chat.title}</b> (Default validity: <b>{days} days</b>).",
+        parse_mode="HTML",
+    )
 
 
 async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -118,28 +184,24 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
 
     if data == "nav:home":
-        chats = list_chats()
-        total_expiring = sum(len(get_stats(c["chat_id"])["expiring_7d"]) for c in chats)
-        await safe_edit_message(
-            query,
-            f"👋 <b>Members Tracker</b>\n\n📂 Chats: <b>{len(chats)}</b> · ⏰ Expiring (7d): <b>{total_expiring}</b>",
-            home_keyboard(),
-        )
+        await safe_render_view(query, format_home_text(), home_keyboard())
+
     elif data == "action:reg_here":
         chat = query.message.chat
         if chat.type == "private":
-            await safe_edit_message(
+            await safe_render_view(
                 query,
                 "ℹ️ Make the bot an admin in your group or channel and send <code>/register 30</code> there.",
                 home_keyboard(),
             )
         else:
             register_chat(chat.id, chat.title or str(chat.id))
-            await safe_edit_message(query, f"✅ Registered <b>{chat.title}</b>!", home_keyboard())
+            await safe_render_view(query, f"✅ Registered <b>{chat.title}</b>!", home_keyboard())
+
     elif data == "nav:chats":
         chats = list_chats()
         if not chats:
-            await safe_edit_message(
+            await safe_render_view(
                 query,
                 "📂 No chats registered yet. Make the bot an admin in a group or channel and send <code>/register</code>.",
                 home_keyboard(),
@@ -150,21 +212,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             for c in chats
         ]
         buttons.append([InlineKeyboardButton("🏠 Home", callback_data="nav:home")])
-        await safe_edit_message(query, "📂 <b>My Chats</b> — Select a chat to open its dashboard:", InlineKeyboardMarkup(buttons))
+        await safe_render_view(
+            query,
+            "📂 <b>My Chats</b>\n\nSelect a group or channel to open its dashboard:",
+            InlineKeyboardMarkup(buttons),
+        )
+
     elif data.startswith("chat:open:"):
         chat_id = int(data.split(":")[2])
-        chat = get_chat(chat_id)
-        stats = get_stats(chat_id)
-        title = chat["title"] if chat else str(chat_id)
-        days = chat["default_days"] if chat else 30
-        text = (
-            f"My Chats › Dashboard\n"
-            f"👥 <b>{title}</b>\n\n"
-            f"🟢 Active: <b>{stats['active']}</b> · ♾️ Lifetime: <b>{stats['lifetime']}</b>\n"
-            f"⏳ Default: <b>{days} days</b>\n"
-            f"⏰ Expiring within 7 days: <b>{len(stats['expiring_7d'])}</b>"
-        )
-        await safe_edit_message(query, text, chat_dashboard_keyboard(chat_id))
+        await safe_render_view(query, format_chat_dashboard(chat_id), chat_dashboard_keyboard(chat_id))
+
     elif data.startswith("chat:members:"):
         chat_id = int(data.split(":")[2])
         stats = get_stats(chat_id)
@@ -174,7 +231,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append(f"• {m['full_name']} {m['username']} — Exp: <code>{exp}</code>")
         if not stats["all_active"]:
             lines.append("No tracked active members yet.")
-        await safe_edit_message(query, "\n".join(lines), chat_dashboard_keyboard(chat_id))
+        await safe_render_view(query, "\n".join(lines), chat_dashboard_keyboard(chat_id))
+
     elif data.startswith("chat:expiring:"):
         chat_id = int(data.split(":")[2])
         stats = get_stats(chat_id)
@@ -183,7 +241,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append(f"• {m['full_name']} {m['username']} — <code>{m['expires_at'][:10]}</code>")
         if not stats["expiring_7d"]:
             lines.append("No members expiring in the next 7 days.")
-        await safe_edit_message(query, "\n".join(lines), chat_dashboard_keyboard(chat_id))
+        await safe_render_view(query, "\n".join(lines), chat_dashboard_keyboard(chat_id))
+
+    elif data.startswith(("chat:pending:", "chat:links:", "chat:overview:", "chat:tools:", "chat:settings:")):
+        _, section, raw_id = data.split(":", 2)
+        chat_id = int(raw_id)
+        chat = get_chat(chat_id)
+        title = chat["title"] if chat else str(chat_id)
+        text = (
+            f"<i>My Chats › Dashboard › {section.title()}</i>\n"
+            f"👥 <b>{title}</b>\n\n"
+            f"This section is ready for the next module."
+        )
+        await safe_render_view(query, text, chat_dashboard_keyboard(chat_id))
+
     elif data.startswith("chat:csv:"):
         chat_id = int(data.split(":")[2])
         csv_bytes = export_members_csv(chat_id)
@@ -203,9 +274,10 @@ def main():
     app.add_handler(CommandHandler("register", register_cmd))
     app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(handle_callback))
+    app.add_error_handler(error_handler)
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":
     main()
-            
+        
