@@ -1,7 +1,10 @@
 import io
 import logging
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -26,8 +29,27 @@ from db import (
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ROBOT_IMAGE_PATH = Path(os.getenv("ROBOT_IMAGE_PATH", "assets/robot.png"))
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, format, *args):
+        return
+
+
+def start_health_server():
+    port = int(os.environ.get("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    logger.info("Health server listening on port %s", port)
 
 
 async def safe_render_view(query, text: str, reply_markup=None):
@@ -144,7 +166,9 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def register_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type == "private":
-        await update.message.reply_text("⚠️ Send this command inside a group or channel, or use /start to open My Chats.")
+        await update.message.reply_text(
+            "⚠️ Send this command inside a group or channel, or use /start to open My Chats."
+        )
         return
     days = 30
     if context.args and context.args[0].isdigit():
@@ -268,6 +292,9 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 
 
 def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN environment variable is missing.")
+    start_health_server()
     init_db()
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
@@ -280,4 +307,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-        
+                          
