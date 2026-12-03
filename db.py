@@ -12,6 +12,13 @@ def get_conn():
     return conn
 
 
+def _parse_iso_utc(value: str) -> datetime:
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def init_db():
     with get_conn() as conn:
         conn.execute(
@@ -115,7 +122,7 @@ def get_stats(chat_id: int):
         if not m["expires_at"]:
             lifetime_count += 1
         else:
-            exp_dt = datetime.fromisoformat(m["expires_at"])
+            exp_dt = _parse_iso_utc(m["expires_at"])
             if exp_dt > now_dt:
                 active_count += 1
                 if exp_dt <= soon_dt:
@@ -140,6 +147,15 @@ def export_members_csv(chat_id: int) -> bytes:
     writer = csv.writer(buf)
     writer.writerow(["user_id", "full_name", "username", "joined_at", "expires_at", "status"])
     for r in rows:
-        writer.writerow([r["user_id"], r["full_name"], r["username"], r["joined_at"], r["expires_at"] or "LIFETIME", r["status"]])
+        writer.writerow(
+            [
+                r["user_id"],
+                r["full_name"],
+                r["username"],
+                r["joined_at"],
+                r["expires_at"] or "LIFETIME",
+                r["status"],
+            ]
+        )
     return buf.getvalue().encode("utf-8")
-  
+    
