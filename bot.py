@@ -1,4 +1,4 @@
-import io
+Import io
 import logging
 import os
 import threading
@@ -13,21 +13,16 @@ from telegram.ext import (
     ChatMemberHandler,
     CommandHandler,
     ContextTypes,
-    MessageHandler,
-    filters,
 )
 
 from db import (
     export_members_csv,
     get_chat,
-    get_invite_link_days,
     get_stats,
     init_db,
     list_chats,
     mark_member_left,
     register_chat,
-    save_invite_link,
-    update_chat_default_days,
     upsert_member_join,
 )
 
@@ -147,51 +142,6 @@ def chat_dashboard_keyboard(chat_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def invite_duration_keyboard(chat_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("1 week", callback_data=f"link:create:{chat_id}:7"),
-                InlineKeyboardButton("2 weeks", callback_data=f"link:create:{chat_id}:14"),
-                InlineKeyboardButton("1 month", callback_data=f"link:create:{chat_id}:30"),
-                InlineKeyboardButton("2 months", callback_data=f"link:create:{chat_id}:60"),
-            ],
-            [
-                InlineKeyboardButton("3 months", callback_data=f"link:create:{chat_id}:90"),
-                InlineKeyboardButton("6 months", callback_data=f"link:create:{chat_id}:180"),
-                InlineKeyboardButton("1 year", callback_data=f"link:create:{chat_id}:365"),
-                InlineKeyboardButton("∞ Lifetime", callback_data=f"link:create:{chat_id}:0"),
-            ],
-            [
-                InlineKeyboardButton("✏️ Custom Duration + Label", callback_data=f"link:custom:{chat_id}"),
-            ],
-            [
-                InlineKeyboardButton("◀ Back", callback_data=f"chat:open:{chat_id}"),
-            ],
-        ]
-    )
-
-
-def settings_keyboard(chat_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("7d", callback_data=f"set:days:{chat_id}:7"),
-                InlineKeyboardButton("14d", callback_data=f"set:days:{chat_id}:14"),
-                InlineKeyboardButton("30d", callback_data=f"set:days:{chat_id}:30"),
-                InlineKeyboardButton("60d", callback_data=f"set:days:{chat_id}:60"),
-            ],
-            [
-                InlineKeyboardButton("90d", callback_data=f"set:days:{chat_id}:90"),
-                InlineKeyboardButton("∞ Lifetime", callback_data=f"set:days:{chat_id}:0"),
-            ],
-            [
-                InlineKeyboardButton("◀ Back", callback_data=f"chat:open:{chat_id}"),
-            ],
-        ]
-    )
-
-
 def format_home_text() -> str:
     chats = list_chats()
     total_expiring = sum(len(get_stats(c["chat_id"])["expiring_7d"]) for c in chats)
@@ -217,92 +167,7 @@ def format_chat_dashboard(chat_id: int) -> str:
     )
 
 
-def format_pending_text(chat_id: int) -> str:
-    chat = get_chat(chat_id)
-    stats = get_stats(chat_id)
-    title = chat["title"] if chat else str(chat_id)
-    pending = stats["pending"]
-    lines = [
-        f"<i>My Chats › Dashboard › Pending</i>\n"
-        f"👥 <b>{title}</b>\n\n"
-        f"🔔 Total Pending / Expired / Left: <b>{len(pending)}</b>\n"
-    ]
-    for m in pending[:20]:
-        uname = f" {m['username']}" if m.get("username") else ""
-        lines.append(f"• {m['full_name']}{uname} — <code>{m['reason']}</code>")
-    if not pending:
-        lines.append("No expired or left members right now.")
-    return "\n".join(lines)
-
-
-def format_overview_text(chat_id: int) -> str:
-    chat = get_chat(chat_id)
-    stats = get_stats(chat_id)
-    title = chat["title"] if chat else str(chat_id)
-    days = chat["default_days"] if chat else 30
-    default_label = "Lifetime (never expires)" if days <= 0 else f"{days} days"
-    return (
-        f"<i>My Chats › Dashboard › Overview</i>\n"
-        f"👥 <b>{title}</b>\n\n"
-        f"📋 Total Tracked: <b>{stats['total']}</b>\n"
-        f"🟢 Active (Paid/Timed): <b>{stats['active']}</b>\n"
-        f"♾️ Lifetime Active: <b>{stats['lifetime']}</b>\n"
-        f"⏰ Expiring (7d): <b>{len(stats['expiring_7d'])}</b>\n"
-        f"⌛ Expired: <b>{stats['expired']}</b> · 🚪 Left: <b>{stats['left']}</b>\n"
-        f"⏳ Default Validity: <b>{default_label}</b>"
-    )
-
-
-def format_settings_text(chat_id: int) -> str:
-    chat = get_chat(chat_id)
-    title = chat["title"] if chat else str(chat_id)
-    days = chat["default_days"] if chat else 30
-    default_label = "Lifetime (never expires)" if days <= 0 else f"{days} days"
-    return (
-        f"<i>My Chats › Dashboard › Settings</i>\n"
-        f"👥 <b>{title}</b>\n\n"
-        f"Current Default Validity: <b>{default_label}</b>\n"
-        f"Select default duration for new members:"
-    )
-
-
-def format_invite_selector_text(chat_id: int) -> str:
-    chat = get_chat(chat_id)
-    title = chat["title"] if chat else str(chat_id)
-    return (
-        f"➕ <b>New invite link — {title}</b>\n\n"
-        f"How long should members joining through this link stay?"
-    )
-
-
-async def generate_and_render_link(query, context, chat_id: int, days: int, label: str = ""):
-    chat = get_chat(chat_id)
-    title = chat["title"] if chat else str(chat_id)
-    link_name = (label or (f"{days}d" if days > 0 else "Lifetime"))[:32]
-    try:
-        invite = await context.bot.create_chat_invite_link(
-            chat_id=chat_id,
-            name=link_name,
-        )
-        save_invite_link(chat_id, invite.invite_link, days, label=label)
-        duration_text = "Lifetime (never expires)" if days <= 0 else f"{days} days"
-        label_line = f"🏷️ Label: <b>{label}</b>\n" if label else ""
-        text = (
-            f"✅ <b>Invite Link Created — {title}</b>\n\n"
-            f"{label_line}"
-            f"⏳ Stay duration: <b>{duration_text}</b>\n"
-            f"🔗 Link:\n<code>{invite.invite_link}</code>"
-        )
-    except Exception as exc:
-        text = (
-            f"⚠️ Invite link create nahi ho saka: <code>{exc}</code>\n"
-            f"Make sure bot is Admin in <b>{title}</b> with invite link permission."
-        )
-    await safe_render_view(query, text, invite_duration_keyboard(chat_id))
-
-
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.pop("awaiting_custom_link_chat_id", None)
     if update.effective_chat and update.effective_chat.type != "private":
         register_chat(update.effective_chat.id, update.effective_chat.title or "Group/Channel")
     await send_or_edit_card(update, format_home_text(), home_keyboard())
@@ -338,62 +203,15 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     old_status = cm.old_chat_member.status
     new_status = cm.new_chat_member.status
     user = cm.new_chat_member.user
-    invite_url = cm.invite_link.invite_link if cm.invite_link else None
 
     if old_status in ("left", "kicked") and new_status in ("member", "administrator", "restricted"):
         full_name = user.full_name or str(user.id)
         username = f"@{user.username}" if user.username else ""
-        custom_days = get_invite_link_days(invite_url) if invite_url else None
-        upsert_member_join(chat_id, user.id, full_name, username, custom_days=custom_days)
-        logger.info("Member joined chat=%s user=%s custom_days=%s", chat_id, user.id, custom_days)
+        upsert_member_join(chat_id, user.id, full_name, username)
+        logger.info("Member joined chat=%s user=%s", chat_id, user.id)
     elif new_status in ("left", "kicked") and old_status != new_status:
         mark_member_left(chat_id, user.id)
         logger.info("Member left chat=%s user=%s", chat_id, user.id)
-
-
-async def custom_link_input_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    target_chat_id = context.user_data.get("awaiting_custom_link_chat_id")
-    if not target_chat_id or not update.message or not update.message.text:
-        return
-
-    raw = update.message.text.strip()
-    parts = raw.split(maxsplit=1)
-    if not parts or not parts[0].lstrip("-").isdigit():
-        await update.message.reply_text(
-            "⚠️ Format galat hai. Example bhejein: <code>45 VIP Member</code> (0 = Lifetime)",
-            parse_mode="HTML",
-        )
-        return
-
-    days = int(parts[0])
-    label = parts[1].strip() if len(parts) > 1 else ""
-    context.user_data.pop("awaiting_custom_link_chat_id", None)
-
-    chat = get_chat(target_chat_id)
-    title = chat["title"] if chat else str(target_chat_id)
-    link_name = (label or (f"{days}d" if days > 0 else "Lifetime"))[:32]
-    try:
-        invite = await context.bot.create_chat_invite_link(
-            chat_id=target_chat_id,
-            name=link_name,
-        )
-        save_invite_link(target_chat_id, invite.invite_link, days, label=label)
-        duration_text = "Lifetime (never expires)" if days <= 0 else f"{days} days"
-        label_line = f"🏷️ Label: <b>{label}</b>\n" if label else ""
-        await update.message.reply_text(
-            f"✅ <b>Invite Link Created — {title}</b>\n\n"
-            f"{label_line}"
-            f"⏳ Stay duration: <b>{duration_text}</b>\n"
-            f"🔗 Link:\n<code>{invite.invite_link}</code>",
-            parse_mode="HTML",
-            reply_markup=invite_duration_keyboard(target_chat_id),
-        )
-    except Exception as exc:
-        await update.message.reply_text(
-            f"⚠️ Invite link create nahi ho saka: <code>{exc}</code>",
-            parse_mode="HTML",
-            reply_markup=invite_duration_keyboard(target_chat_id),
-        )
 
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -405,7 +223,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = query.message
 
     if data == "nav:home":
-        context.user_data.pop("awaiting_custom_link_chat_id", None)
         await safe_render_view(query, format_home_text(), home_keyboard())
 
     elif data == "action:reg_here":
@@ -442,7 +259,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data.startswith("chat:open:"):
         chat_id = int(data.split(":")[2])
-        context.user_data.pop("awaiting_custom_link_chat_id", None)
         await safe_render_view(query, format_chat_dashboard(chat_id), chat_dashboard_keyboard(chat_id))
 
     elif data.startswith("chat:members:"):
@@ -467,46 +283,64 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append("No members expiring in the next 7 days.")
         await safe_render_view(query, "\n".join(lines), chat_dashboard_keyboard(chat_id))
 
-    elif data.startswith("chat:pending:"):
-        chat_id = int(data.split(":")[2])
-        await safe_render_view(query, format_pending_text(chat_id), chat_dashboard_keyboard(chat_id))
-
-    elif data.startswith("chat:overview:"):
-        chat_id = int(data.split(":")[2])
-        await safe_render_view(query, format_overview_text(chat_id), chat_dashboard_keyboard(chat_id))
-
-    elif data.startswith("chat:settings:"):
-        chat_id = int(data.split(":")[2])
-        await safe_render_view(query, format_settings_text(chat_id), settings_keyboard(chat_id))
-
-    elif data.startswith("set:days:"):
-        _, _, raw_chat_id, raw_days = data.split(":", 3)
-        chat_id = int(raw_chat_id)
-        days = int(raw_days)
-        update_chat_default_days(chat_id, days)
-        await safe_render_view(query, format_settings_text(chat_id), settings_keyboard(chat_id))
-
     elif data.startswith("chat:links:"):
         chat_id = int(data.split(":")[2])
-        context.user_data.pop("awaiting_custom_link_chat_id", None)
-        await safe_render_view(
-            query,
-            format_invite_selector_text(chat_id),
-            invite_duration_keyboard(chat_id),
+        chat = get_chat(chat_id)
+        title = chat["title"] if chat else str(chat_id)
+        try:
+            invite = await context.bot.create_chat_invite_link(chat_id=chat_id, name=f"NX-{chat_id}")
+            body = f"🔗 Invite Link:\n<code>{invite.invite_link}</code>"
+        except Exception as exc:
+            body = (
+                f"⚠️ Invite link create nahi ho saka: <code>{exc}</code>\n"
+                f"Bot ko group/channel mein Admin banayein aur invite link permission on rakhein."
+            )
+        text = (
+            f"<i>My Chats › Dashboard › Links</i>\n"
+            f"👥 <b>{title}</b>\n\n"
+            f"{body}"
         )
+        await safe_render_view(query, text, chat_dashboard_keyboard(chat_id))
 
-    elif data.startswith("link:create:"):
-        _, _, raw_chat_id, raw_days = data.split(":", 3)
-        chat_id = int(raw_chat_id)
-        days = int(raw_days)
-        await generate_and_render_link(query, context, chat_id, days)
-
-    elif data.startswith("link:custom:"):
-        chat_id = int(data.split(":")[2])
-        context.user_data["awaiting_custom_link_chat_id"] = chat_id
+    elif data.startswith(("chat:pending:", "chat:overview:", "chat:tools:", "chat:settings:")):
+        _, section, raw_id = data.split(":", 2)
+        chat_id = int(raw_id)
         chat = get_chat(chat_id)
         title = chat["title"] if chat else str(chat_id)
         text = (
-            f"✏️ <b>Custom Duration + Label — {title}</b>\n\n"
-            f"Send days and optional label in one message:\n"
-            f"Example: <code>45
+            f"<i>My Chats › Dashboard › {section.title()}</i>\n"
+            f"👥 <b>{title}</b>\n\n"
+            f"This section is ready for the next module."
+        )
+        await safe_render_view(query, text, chat_dashboard_keyboard(chat_id))
+
+    elif data.startswith("chat:csv:"):
+        chat_id = int(data.split(":")[2])
+        csv_bytes = export_members_csv(chat_id)
+        bio = io.BytesIO(csv_bytes)
+        bio.name = f"members_{chat_id}.csv"
+        if msg:
+            await msg.reply_document(document=bio, caption="📤 Members CSV export")
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logger.exception("Unhandled error while processing update", exc_info=context.error)
+
+
+def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN environment variable is missing.")
+    start_health_server()
+    init_db()
+    app = Application.builder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("register", register_cmd))
+    app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(CallbackQueryHandler(handle_callback))
+    app.add_error_handler(error_handler)
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
+                 Yespa fix kardo
