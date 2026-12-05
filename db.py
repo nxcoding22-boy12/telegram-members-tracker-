@@ -1,142 +1,162 @@
-import asyncio
-import logging
-import time
-from telegram.constants import ParseMode
-from telegram.error import BadRequest, RetryAfter
+import csv
+import io
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-logger = logging.getLogger(__name__)
-
-
-def get_backup_chat_id():
-    raise NotImplementedError("Connect your get_backup_chat_id() implementation here.")
+DB_PATH = Path("tracker.db")
 
 
-async def archive_document_to_backup(bot, document_bytes, filename: str, caption: str) -> bool:
-    if not bot:
-        return False
-    chat_id = get_backup_chat_id()
-    if not chat_id:
-        return False
+def get_conn():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
 
-    for attempt in range(1, 4):
-        try:
-            if document_bytes is not None:
-                data = document_bytes
-                data.seek(0)
-                try:
-                    await bot.send_document(
-                        chat_id=chat_id,
-                        document=data,
-                        filename=filename,
-                        caption=caption,
-                        parse_mode=ParseMode.MARKDOWN,
-                        read_timeout=120,
-                        write_timeout=120,
-                    )
-                except BadRequest:
-                    data.seek(0)
-                    clean_caption = caption.replace("*", "").replace("`", "").replace("_", "")
-                    await bot.send_document(
-                        chat_id=chat_id,
-                        document=data,
-                        filename=filename,
-                        caption=clean_caption,
-                        parse_mode=None,
-                        read_timeout=120,
-                        write_timeout=120,
-                    )
-            else:
-                return False
 
-            logger.info(
-                "Successfully archived translated file '%s' to backup group (%s) via direct upload.",
-                filename,
-                chat_id,
+def init_db():
+    with get_conn() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chats (
+                chat_id INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                default_days INTEGER NOT NULL DEFAULT 30
             )
-            return True
-
-        except RetryAfter as e:
-            logger.warning("Backup group FloodControl: Sleeping %ss (attempt %s/3)", e.retry_after, attempt)
-            await asyncio.sleep(e.retry_after + 1)
-        except Exception as e:
-            logger.warning("Attempt %s/3 archiving file directly to %s failed: %s", attempt, chat_id, e)
-            if attempt < 3:
-                await asyncio.sleep(2.0)
-            else:
-                logger.error("Failed to archive file to backup group %s after %s attempts: %s", chat_id, attempt, e)
-                return False
-
-    return False
-
-
-async def send_backup_message_silent(bot, text: str) -> bool:
-    """Silently sends a text message to the backup group."""
-    if not bot:
-        return False
-    chat_id = get_backup_chat_id()
-    if not chat_id:
-        return False
-    try:
-        await bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            parse_mode=ParseMode.MARKDOWN,
+            """
         )
-        return True
-    except BadRequest:
-        clean = text.replace("*", "").replace("`", "").replace("_", "")
-        try:
-            await bot.send_message(
-                chat_id=chat_id,
-                text=clean,
-                parse_mode=None,
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS members (
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                full_name TEXT NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                joined_at TEXT NOT NULL,
+                expires_at TEXT,
+                PRIMARY KEY (chat_id, user_id)
             )
-            return True
-        except Exception:
-            return False
-    except Exception as e:
-        logger.error("Error sending message to backup group: %s", e)
-        return False
+            """
+        )
+        conn.commit()
 
 
-def format_translation_backup_caption(filename: str, user, lang_name: str) -> str:
-    user_name = user.first_name if user else "Unknown"
-    user_tag = f" (@{user.username})" if user and user.username else ""
-    user_id = user.id if user else "N/A"
-    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    return (
-        f"📁 *[SECRET BACKUP - TRANSLATED FILE]*\n"
-        f"📄 *File:* {filename}\n"
-        f"👤 *User:* {user_name}{user_tag} (ID: {user_id})\n"
-        f"🌐 *Target Language:* {lang_name}\n"
-        f"⏰ *Timestamp:* {timestamp}"
-    )
+def register_chat(chat_id: int, title: str, default_days: int = 30):
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT default_days FROM chats WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        days_to_use = existing["default_days"] if existing else default_days
+        conn.execute(
+            """
+            INSERT INTO chats (chat_id, title, default_days)
+            VALUES (?, ?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                title = excluded.title
+            """,
+            (chat_id, title, days_to_use),
+        )
+        conn.commit()
 
 
-def format_split_backup_caption(original_name: str, part_name: str, part_num: int, total_parts: int, user) -> str:
-    user_name = user.first_name if user else "Unknown"
-    user_tag = f" (@{user.username})" if user and user.username else ""
-    user_id = user.id if user else "N/A"
-    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    return (
-        f"✂️ *[SECRET BACKUP - SPLIT FILE]*\n"
-        f"📄 *Original:* {original_name}\n"
-        f"📦 *Part:* {part_name} ({part_num}/{total_parts})\n"
-        f"👤 *User:* {user_name}{user_tag} (ID: {user_id})\n"
-        f"⏰ *Timestamp:* {timestamp}"
-    )
+def get_chat(chat_id: int):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+        return dict(row) if row else None
 
 
-def format_text_backup_caption(char_count: int, user, lang_name: str) -> str:
-    user_name = user.first_name if user else "Unknown"
-    user_tag = f" (@{user.username})" if user and user.username else ""
-    user_id = user.id if user else "N/A"
-    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    return (
-        f"📄 *[SECRET BACKUP - LONG TEXT FILE]*\n"
-        f"👤 *User:* {user_name}{user_tag} (ID: {user_id})\n"
-        f"🌐 *Target Language:* {lang_name}\n"
-        f"📏 *Length:* {char_count:,} characters\n"
-        f"⏰ *Timestamp:* {timestamp}"
-    )
-  
+def list_chats():
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM chats ORDER BY title ASC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def upsert_member_join(chat_id: int, user_id: int, full_name: str, username: str = ""):
+    chat = get_chat(chat_id)
+    default_days = chat["default_days"] if chat else 30
+    now = datetime.now(timezone.utc)
+    expires_at = None if default_days <= 0 else (now + timedelta(days=default_days)).isoformat()
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO members (chat_id, user_id, full_name, username, status, joined_at, expires_at)
+            VALUES (?, ?, ?, ?, 'active', ?, ?)
+            ON CONFLICT(chat_id, user_id) DO UPDATE SET
+                full_name = excluded.full_name,
+                username = excluded.username,
+                status = 'active',
+                joined_at = excluded.joined_at,
+                expires_at = excluded.expires_at
+            """,
+            (chat_id, user_id, full_name, username, now.isoformat(), expires_at),
+        )
+        conn.commit()
+
+
+def mark_member_left(chat_id: int, user_id: int):
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE members SET status = 'left' WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        )
+        conn.commit()
+
+
+def get_stats(chat_id: int):
+    now = datetime.now(timezone.utc)
+    soon = now + timedelta(days=7)
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM members
+            WHERE chat_id = ? AND status = 'active'
+            ORDER BY joined_at DESC
+            """,
+            (chat_id,),
+        ).fetchall()
+
+    all_active = [dict(r) for r in rows]
+    lifetime = [m for m in all_active if not m["expires_at"]]
+    timed = [m for m in all_active if m["expires_at"]]
+
+    expiring_7d = []
+    for m in timed:
+        try:
+            exp_dt = datetime.fromisoformat(m["expires_at"])
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if now <= exp_dt <= soon:
+                expiring_7d.append(m)
+        except ValueError:
+            continue
+
+    return {
+        "active": len(all_active),
+        "lifetime": len(lifetime),
+        "expiring_7d": expiring_7d,
+        "all_active": all_active,
+    }
+
+
+def export_members_csv(chat_id: int) -> bytes:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT user_id, full_name, username, status, joined_at, expires_at
+            FROM members
+            WHERE chat_id = ?
+            ORDER BY joined_at DESC
+            """,
+            (chat_id,),
+        ).fetchall()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["user_id", "full_name", "username", "status", "joined_at", "expires_at"])
+    for r in rows:
+        writer.writerow([r["user_id"], r["full_name"], r["username"], r["status"], r["joined_at"], r["expires_at"] or ""])
+
+    return buf.getvalue().encode("utf-8")
+    
