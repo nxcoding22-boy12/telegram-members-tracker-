@@ -1,6 +1,28 @@
+import asyncio
+import logging
+import time
+from telegram.constants import ParseMode
+from telegram.error import BadRequest, RetryAfter
 
-data = document_bytes
-                    data.seek(0)
+logger = logging.getLogger(__name__)
+
+
+def get_backup_chat_id():
+    raise NotImplementedError("Connect your get_backup_chat_id() implementation here.")
+
+
+async def archive_document_to_backup(bot, document_bytes, filename: str, caption: str) -> bool:
+    if not bot:
+        return False
+    chat_id = get_backup_chat_id()
+    if not chat_id:
+        return False
+
+    for attempt in range(1, 4):
+        try:
+            if document_bytes is not None:
+                data = document_bytes
+                data.seek(0)
                 try:
                     await bot.send_document(
                         chat_id=chat_id,
@@ -13,7 +35,7 @@ data = document_bytes
                     )
                 except BadRequest:
                     data.seek(0)
-                    clean_caption = caption.replace("*", "").replace("", "").replace("_", "")
+                    clean_caption = caption.replace("*", "").replace("`", "").replace("_", "")
                     await bot.send_document(
                         chat_id=chat_id,
                         document=data,
@@ -26,18 +48,22 @@ data = document_bytes
             else:
                 return False
 
-            logger.info(f"Successfully archived translated file '{filename}' to backup group ({chat_id}) via direct upload.")
+            logger.info(
+                "Successfully archived translated file '%s' to backup group (%s) via direct upload.",
+                filename,
+                chat_id,
+            )
             return True
 
         except RetryAfter as e:
-            logger.warning(f"Backup group FloodControl: Sleeping {e.retry_after}s (attempt {attempt}/3)")
+            logger.warning("Backup group FloodControl: Sleeping %ss (attempt %s/3)", e.retry_after, attempt)
             await asyncio.sleep(e.retry_after + 1)
         except Exception as e:
-            logger.warning(f"Attempt {attempt}/3 archiving file directly to {chat_id} failed: {e}")
+            logger.warning("Attempt %s/3 archiving file directly to %s failed: %s", attempt, chat_id, e)
             if attempt < 3:
                 await asyncio.sleep(2.0)
             else:
-                logger.error(f"Failed to archive file to backup group {chat_id} after {attempt} attempts: {e}")
+                logger.error("Failed to archive file to backup group %s after %s attempts: %s", chat_id, attempt, e)
                 return False
 
     return False
@@ -58,7 +84,7 @@ async def send_backup_message_silent(bot, text: str) -> bool:
         )
         return True
     except BadRequest:
-        clean = text.replace("*", "").replace("", "").replace("_", "")
+        clean = text.replace("*", "").replace("`", "").replace("_", "")
         try:
             await bot.send_message(
                 chat_id=chat_id,
@@ -69,7 +95,7 @@ async def send_backup_message_silent(bot, text: str) -> bool:
         except Exception:
             return False
     except Exception as e:
-        logger.error(f"Error sending message to backup group: {e}")
+        logger.error("Error sending message to backup group: %s", e)
         return False
 
 
@@ -102,8 +128,7 @@ def format_split_backup_caption(original_name: str, part_name: str, part_num: in
 
 
 def format_text_backup_caption(char_count: int, user, lang_name: str) -> str:
-
-user_name = user.first_name if user else "Unknown"
+    user_name = user.first_name if user else "Unknown"
     user_tag = f" (@{user.username})" if user and user.username else ""
     user_id = user.id if user else "N/A"
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -114,7 +139,4 @@ user_name = user.first_name if user else "Unknown"
         f"📏 *Length:* {char_count:,} characters\n"
         f"⏰ *Timestamp:* {timestamp}"
     )
-
-
-def format_direct_text_backup(original_text: str, translated_text: str, user, lang_name: str) -> str:
-    """Formats administrativ
+  
