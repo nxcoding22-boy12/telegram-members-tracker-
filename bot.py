@@ -53,21 +53,17 @@ def start_health_server():
 
 
 async def safe_render_view(query, text: str, reply_markup=None):
-    msg = query.message
-    if not msg:
-        return
     try:
-        if msg.photo:
-            if ROBOT_IMAGE_PATH.exists():
-                img_bytes = ROBOT_IMAGE_PATH.read_bytes()
-                media = InputMediaPhoto(media=img_bytes, caption=text, parse_mode="HTML")
+        if query.message.photo and ROBOT_IMAGE_PATH.exists():
+            with open(ROBOT_IMAGE_PATH, "rb") as img:
+                media = InputMediaPhoto(media=img.read(), caption=text, parse_mode="HTML")
                 await query.edit_message_media(media=media, reply_markup=reply_markup)
-            else:
-                await query.edit_message_caption(
-                    caption=text,
-                    parse_mode="HTML",
-                    reply_markup=reply_markup,
-                )
+        elif query.message.photo:
+            await query.edit_message_caption(
+                caption=text,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
         else:
             await query.edit_message_text(
                 text=text,
@@ -75,21 +71,14 @@ async def safe_render_view(query, text: str, reply_markup=None):
                 reply_markup=reply_markup,
             )
     except BadRequest as exc:
-        err = str(exc)
-        if "Message is not modified" in err:
-            return
-        if "Message can't be edited" in err or "There is no media in the message to edit" in err:
-            await msg.reply_text(text=text, parse_mode="HTML", reply_markup=reply_markup)
-            return
-        raise
+        msg = str(exc)
+        if "Message is not modified" not in msg and "Message can't be edited" not in msg:
+            raise
 
 
 async def send_or_edit_card(update: Update, text: str, reply_markup=None):
     if update.callback_query:
         await safe_render_view(update.callback_query, text, reply_markup)
-        return
-
-    if not update.message:
         return
 
     if ROBOT_IMAGE_PATH.exists():
@@ -126,18 +115,9 @@ def chat_dashboard_keyboard(chat_id: int) -> InlineKeyboardMarkup:
                 InlineKeyboardButton("⏰ Expiring · 7d", callback_data=f"chat:expiring:{chat_id}"),
             ],
             [
-                InlineKeyboardButton("🔔 Pending", callback_data=f"chat:pending:{chat_id}"),
-                InlineKeyboardButton("🔗 Invite Links", callback_data=f"chat:links:{chat_id}"),
-            ],
-            [
-                InlineKeyboardButton("📊 Overview", callback_data=f"chat:overview:{chat_id}"),
-                InlineKeyboardButton("🛠️ Tools", callback_data=f"chat:tools:{chat_id}"),
-            ],
-            [
-                InlineKeyboardButton("⚙️ Settings", callback_data=f"chat:settings:{chat_id}"),
                 InlineKeyboardButton("📤 Export CSV", callback_data=f"chat:csv:{chat_id}"),
+                InlineKeyboardButton("🏠 Home", callback_data="nav:home"),
             ],
-            [InlineKeyboardButton("🏠 Home", callback_data="nav:home")],
         ]
     )
 
@@ -148,7 +128,7 @@ def format_home_text() -> str:
     return (
         f"👋 <b>Welcome to Members Tracker</b>\n\n"
         f"📂 Chats: <b>{len(chats)}</b> · ⏰ Expiring (7d): <b>{total_expiring}</b>\n\n"
-        f"Make the bot an <b>Admin</b> in your group or channel and send <code>/register</code> there."
+        f"Make the bot an <b>Admin</b> in your group or channel and send <code>/register 30</code> there."
     )
 
 
@@ -168,15 +148,13 @@ def format_chat_dashboard(chat_id: int) -> str:
 
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_chat and update.effective_chat.type != "private":
+    if update.effective_chat.type != "private":
         register_chat(update.effective_chat.id, update.effective_chat.title or "Group/Channel")
     await send_or_edit_card(update, format_home_text(), home_keyboard())
 
 
 async def register_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
-    if not chat or not update.message:
-        return
     if chat.type == "private":
         await update.message.reply_text(
             "⚠️ Send this command inside a group or channel, or use /start to open My Chats."
@@ -216,18 +194,15 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    if not query:
-        return
     await query.answer()
-    data = query.data or ""
-    msg = query.message
+    data = query.data
 
     if data == "nav:home":
         await safe_render_view(query, format_home_text(), home_keyboard())
 
     elif data == "action:reg_here":
-        chat = msg.chat if msg else update.effective_chat
-        if not chat or chat.type == "private":
+        chat = query.message.chat
+        if chat.type == "private":
             await safe_render_view(
                 query,
                 "ℹ️ Make the bot an admin in your group or channel and send <code>/register 30</code> there.",
@@ -266,7 +241,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         stats = get_stats(chat_id)
         lines = [f"👥 <b>Active Members ({len(stats['all_active'])})</b>\n"]
         for m in stats["all_active"][:25]:
-            exp = m["expires_at"][:10] if m.get("expires_at") else "Lifetime"
+            exp = m["expires_at"][:10] if m["expires_at"] else "Lifetime"
             lines.append(f"• {m['full_name']} {m['username']} — Exp: <code>{exp}</code>")
         if not stats["all_active"]:
             lines.append("No tracked active members yet.")
@@ -277,50 +252,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         stats = get_stats(chat_id)
         lines = [f"⏰ <b>Expiring in 7 Days ({len(stats['expiring_7d'])})</b>\n"]
         for m in stats["expiring_7d"][:25]:
-            exp = m["expires_at"][:10] if m.get("expires_at") else "N/A"
-            lines.append(f"• {m['full_name']} {m['username']} — <code>{exp}</code>")
+            lines.append(f"• {m['full_name']} {m['username']} — <code>{m['expires_at'][:10]}</code>")
         if not stats["expiring_7d"]:
             lines.append("No members expiring in the next 7 days.")
         await safe_render_view(query, "\n".join(lines), chat_dashboard_keyboard(chat_id))
-
-    elif data.startswith("chat:links:"):
-        chat_id = int(data.split(":")[2])
-        chat = get_chat(chat_id)
-        title = chat["title"] if chat else str(chat_id)
-        try:
-            invite = await context.bot.create_chat_invite_link(chat_id=chat_id, name=f"NX-{chat_id}")
-            body = f"🔗 Invite Link:\n<code>{invite.invite_link}</code>"
-        except Exception as exc:
-            body = (
-                f"⚠️ Invite link create nahi ho saka: <code>{exc}</code>\n"
-                f"Bot ko group/channel mein Admin banayein aur invite link permission on rakhein."
-            )
-        text = (
-            f"<i>My Chats › Dashboard › Links</i>\n"
-            f"👥 <b>{title}</b>\n\n"
-            f"{body}"
-        )
-        await safe_render_view(query, text, chat_dashboard_keyboard(chat_id))
-
-    elif data.startswith(("chat:pending:", "chat:overview:", "chat:tools:", "chat:settings:")):
-        _, section, raw_id = data.split(":", 2)
-        chat_id = int(raw_id)
-        chat = get_chat(chat_id)
-        title = chat["title"] if chat else str(chat_id)
-        text = (
-            f"<i>My Chats › Dashboard › {section.title()}</i>\n"
-            f"👥 <b>{title}</b>\n\n"
-            f"This section is ready for the next module."
-        )
-        await safe_render_view(query, text, chat_dashboard_keyboard(chat_id))
 
     elif data.startswith("chat:csv:"):
         chat_id = int(data.split(":")[2])
         csv_bytes = export_members_csv(chat_id)
         bio = io.BytesIO(csv_bytes)
         bio.name = f"members_{chat_id}.csv"
-        if msg:
-            await msg.reply_document(document=bio, caption="📤 Members CSV export")
+        await query.message.reply_document(document=bio, caption="📤 Members CSV export")
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
@@ -343,4 +285,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-            
+    
